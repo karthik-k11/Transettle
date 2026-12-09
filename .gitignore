@@ -3,9 +3,21 @@
 __pycache__/
 *.py[cod]
 *.pyd
+.Python
+.hypothesis/
+.mypy_cache/
+.nox/
+.pyre/
+.pytype/
+.tox/
+.cache/
 .pytest_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
+*.cover
+.dmypy.json
 htmlcov/
 
 # Virtual environments
