@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from transettle.api.routes.payments import router as payments_router
 from transettle.core.config import get_settings
 from transettle.core.logging import configure_logging, get_logger
 
@@ -29,6 +30,8 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+app.include_router(payments_router)
 
 
 @app.get("/health", tags=["Health"])
