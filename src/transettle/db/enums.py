@@ -18,3 +18,10 @@ class PaymentEventType(StrEnum):
     PAYMENT_FAILED = "payment_failed"
     PAYMENT_REVERSED = "payment_reversed"
     PAYMENT_REFUNDED = "payment_refunded"
+
+
+class EventProcessingStatus(StrEnum):
+    APPLIED = "applied"
+    NO_OP = "no_op"
+    DEFERRED = "deferred"
+    REJECTED = "rejected"
