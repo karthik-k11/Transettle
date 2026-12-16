@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -19,7 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from transettle.db.base import Base
-from transettle.db.enums import PaymentEventType, PaymentStatus
+from transettle.db.enums import EventProcessingStatus, PaymentEventType, PaymentStatus
 
 
 class Payment(Base):
@@ -102,6 +103,10 @@ class PaymentEvent(Base):
             "payment_id",
             "event_timestamp",
         ),
+        CheckConstraint(
+            "processing_status IN ('applied', 'no_op', 'deferred', 'rejected')",
+            name="ck_payment_events_processing_status",
+        ),
     )
 
     event_id: Mapped[uuid.UUID] = mapped_column(
@@ -152,4 +157,22 @@ class PaymentEvent(Base):
         JSON().with_variant(JSONB, "postgresql"),
         nullable=False,
         default=dict,
+    )
+
+    processing_status: Mapped[EventProcessingStatus] = mapped_column(
+        SAEnum(
+            EventProcessingStatus,
+            name="event_processing_status",
+            native_enum=False,
+            create_constraint=False,
+            values_callable=lambda enum: [item.value for item in enum],
+        ),
+        nullable=False,
+        default=EventProcessingStatus.DEFERRED,
+        server_default=EventProcessingStatus.DEFERRED.value,
+    )
+
+    processing_reason: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
     )

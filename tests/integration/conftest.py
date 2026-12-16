@@ -1,12 +1,16 @@
 
 from collections.abc import Generator
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import make_url
+from sqlalchemy import delete, make_url
 from sqlalchemy.orm import Session
 
 from transettle.core.config import get_settings
-from transettle.db.engine import engine
+from transettle.db.engine import SessionLocal, engine
+from transettle.db.enums import EventProcessingStatus, PaymentEventType, PaymentStatus
+from transettle.db.models import Payment, PaymentEvent
 
 
 @pytest.fixture
@@ -41,3 +45,39 @@ def db_session() -> Generator[Session, None, None]:
         finally:
             session.close()
             transaction.rollback()
+
+
+@pytest.fixture
+def committed_payment(db_session: Session) -> Generator[UUID, None, None]:
+    with SessionLocal() as session:
+        payment = Payment(
+            amount_paise=12500,
+            currency="INR",
+            payer_id=f"payer-{uuid4().hex[:12]}",
+            payee_id=f"payee-{uuid4().hex[:12]}",
+            status=PaymentStatus.INITIATED,
+        )
+        session.add(payment)
+        session.flush()
+        payment_id = payment.payment_id
+        session.add(
+            PaymentEvent(
+                payment_id=payment_id,
+                event_type=PaymentEventType.PAYMENT_INITIATED,
+                event_timestamp=datetime.now(UTC),
+                source="integration_setup",
+                idempotency_key=f"setup:{payment_id}",
+                payload={},
+                processing_status=EventProcessingStatus.APPLIED,
+            )
+        )
+        session.commit()
+
+    try:
+        yield payment_id
+    finally:
+        with SessionLocal.begin() as session:
+            session.execute(
+                delete(PaymentEvent).where(PaymentEvent.payment_id == payment_id)
+            )
+            session.execute(delete(Payment).where(Payment.payment_id == payment_id))
