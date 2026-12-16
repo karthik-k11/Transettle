@@ -70,6 +70,19 @@ Run lint checks:
 uv run ruff check .
 ```
 
+Run the API:
+
+```powershell
+uv run uvicorn transettle.api.main:app --reload
+```
+
+The API provides `GET /health`, payment creation and retrieval, and payment-event
+ingestion and listing. Event ingestion requires an `Idempotency-Key` header;
+repeating the same event with that key returns the existing event. Interactive API
+documentation is available at `/docs`.
+
 ## Project status
 
-Currently under active development. The initial Python foundation is being established before implementing the payment data model and event pipeline.
+The initial Python foundation, payment data model, database migration, payment API,
+and idempotent payment-event ingestion and retrieval are in place. Event processing
+and analytical pipelines remain under development.
