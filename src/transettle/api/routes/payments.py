@@ -1,9 +1,9 @@
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from transettle.api.schemas import (
@@ -12,9 +12,18 @@ from transettle.api.schemas import (
     PaymentEventRead,
     PaymentRead,
 )
-from transettle.db.enums import PaymentStatus
+from transettle.db.enums import (
+    EventProcessingStatus,
+    PaymentEventType,
+    PaymentStatus,
+)
 from transettle.db.models import Payment, PaymentEvent
 from transettle.db.session import get_db_session
+from transettle.services.payment_lifecycle import (
+    IdempotencyConflictError,
+    PaymentNotFoundError,
+    ingest_payment_event,
+)
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
@@ -36,6 +45,17 @@ def create_payment(
         status=PaymentStatus.INITIATED,
     )
     db.add(payment)
+    db.flush()
+    initial_event = PaymentEvent(
+        payment_id=payment.payment_id,
+        event_type=PaymentEventType.PAYMENT_INITIATED,
+        event_timestamp=datetime.now(UTC),
+        source="transettle.api",
+        idempotency_key=f"payment-created:{payment.payment_id}",
+        payload={},
+        processing_status=EventProcessingStatus.APPLIED,
+    )
+    db.add(initial_event)
     db.commit()
     db.refresh(payment)
     return payment
@@ -55,20 +75,6 @@ def get_payment(
     return payment
 
 
-def _event_matches_request(
-    event: PaymentEvent,
-    payment_id: UUID,
-    event_data: PaymentEventCreate,
-) -> bool:
-    return (
-        event.payment_id == payment_id
-        and event.event_type == event_data.event_type
-        and event.event_timestamp == event_data.event_timestamp
-        and event.source == event_data.source
-        and event.payload == event_data.payload
-    )
-
-
 @router.post(
     "/{payment_id}/events",
     response_model=PaymentEventRead,
@@ -84,54 +90,32 @@ def create_payment_event(
         Header(alias="Idempotency-Key", min_length=1, max_length=128),
     ],
 ) -> PaymentEvent:
-    payment = db.get(Payment, payment_id)
-    if payment is None:
+    try:
+        result = ingest_payment_event(
+            db,
+            payment_id=payment_id,
+            event_type=event_data.event_type,
+            event_timestamp=event_data.event_timestamp,
+            source=event_data.source,
+            idempotency_key=idempotency_key,
+            payload=event_data.payload,
+        )
+    except PaymentNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Payment not found",
-        )
+        ) from None
+    except IdempotencyConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from None
 
-    existing_event = db.scalar(
-        select(PaymentEvent).where(PaymentEvent.idempotency_key == idempotency_key)
-    )
-    if existing_event is not None:
-        if not _event_matches_request(existing_event, payment_id, event_data):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Idempotency key was already used for a different event",
-            ) from None
+    if not result.inserted:
         response.status_code = status.HTTP_200_OK
-        return existing_event
-
-    event = PaymentEvent(
-        payment_id=payment_id,
-        event_type=event_data.event_type,
-        event_timestamp=event_data.event_timestamp,
-        source=event_data.source,
-        idempotency_key=idempotency_key,
-        payload=event_data.payload,
-    )
-    db.add(event)
-
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        existing_event = db.scalar(
-            select(PaymentEvent).where(PaymentEvent.idempotency_key == idempotency_key)
-        )
-        if existing_event is None:
-            raise
-        if not _event_matches_request(existing_event, payment_id, event_data):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Idempotency key was already used for a different event",
-            ) from None
-        response.status_code = status.HTTP_200_OK
-        return existing_event
-
-    db.refresh(event)
-    return event
+    elif result.event.processing_status == EventProcessingStatus.DEFERRED:
+        response.status_code = status.HTTP_202_ACCEPTED
+    return result.event
 
 
 @router.get(

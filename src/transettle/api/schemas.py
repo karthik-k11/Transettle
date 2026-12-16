@@ -3,7 +3,17 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from transettle.db.enums import PaymentEventType, PaymentStatus
+from transettle.db.enums import (
+    EventProcessingStatus,
+    PaymentEventType,
+    PaymentStatus,
+)
+
+
+def _normalize_utc_timestamp(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamp must include a timezone")
+    return value.astimezone(UTC)
 
 
 class PaymentCreate(BaseModel):
@@ -25,6 +35,11 @@ class PaymentRead(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def normalize_timestamps(cls, value: datetime) -> datetime:
+        return _normalize_utc_timestamp(value)
+
 
 class PaymentEventCreate(BaseModel):
     event_type: PaymentEventType
@@ -35,9 +50,7 @@ class PaymentEventCreate(BaseModel):
     @field_validator("event_timestamp")
     @classmethod
     def normalize_event_timestamp(cls, value: datetime) -> datetime:
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("event_timestamp must include a timezone")
-        return value.astimezone(UTC)
+        return _normalize_utc_timestamp(value)
 
 
 class PaymentEventRead(BaseModel):
@@ -51,3 +64,10 @@ class PaymentEventRead(BaseModel):
     source: str
     idempotency_key: str
     payload: dict
+    processing_status: EventProcessingStatus
+    processing_reason: str | None
+
+    @field_validator("event_timestamp", "received_at")
+    @classmethod
+    def normalize_timestamps(cls, value: datetime) -> datetime:
+        return _normalize_utc_timestamp(value)
