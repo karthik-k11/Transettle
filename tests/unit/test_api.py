@@ -5,11 +5,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from transettle.api.main import app
-from transettle.db.enums import PaymentStatus
-from transettle.db.models import Payment
+from transettle.db.enums import PaymentEventType, PaymentStatus
+from transettle.db.models import Payment, PaymentEvent
 from transettle.db.session import get_db_session
 
 
@@ -155,6 +156,246 @@ def test_get_payment_returns_not_found(client, db_session):
 
 def test_get_payment_rejects_invalid_id(client, db_session):
     response = client.get("/payments/not-a-uuid")
+
+    assert response.status_code == 422
+    db_session.get.assert_not_called()
+
+
+def test_create_payment_event_persists_event_and_normalizes_timestamp(
+    client,
+    db_session,
+):
+    payment_id = uuid4()
+    event_id = uuid4()
+    event_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    received_at = datetime.now(UTC)
+    db_session.get.return_value = object()
+    db_session.scalar.return_value = None
+
+    def refresh_event(event):
+        event.event_id = event_id
+        event.received_at = received_at
+
+    db_session.refresh.side_effect = refresh_event
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-001"},
+        json={
+            "event_type": "payment_pending",
+            "event_timestamp": "2026-12-16T15:30:00+05:30",
+            "source": "test",
+            "payload": {"attempt": 1},
+        },
+    )
+
+    assert response.status_code == 201
+    response_data = response.json()
+    assert response_data["event_id"] == str(event_id)
+    assert response_data["payment_id"] == str(payment_id)
+    assert response_data["event_type"] == PaymentEventType.PAYMENT_PENDING.value
+    assert response_data["event_timestamp"] == "2026-12-16T10:00:00Z"
+    assert response_data["source"] == "test"
+    assert response_data["idempotency_key"] == "event-001"
+    assert response_data["payload"] == {"attempt": 1}
+    event = db_session.add.call_args.args[0]
+    assert isinstance(event, PaymentEvent)
+    assert event.event_timestamp == event_timestamp
+    db_session.commit.assert_called_once()
+
+
+def test_create_payment_event_is_idempotent_for_same_request(client, db_session):
+    payment_id = uuid4()
+    event_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    existing_event = PaymentEvent(
+        event_id=uuid4(),
+        payment_id=payment_id,
+        event_type=PaymentEventType.PAYMENT_PENDING,
+        event_timestamp=event_timestamp,
+        received_at=event_timestamp,
+        source="test",
+        idempotency_key="event-001",
+        payload={"attempt": 1},
+    )
+    db_session.get.return_value = object()
+    db_session.scalar.return_value = existing_event
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-001"},
+        json={
+            "event_type": "payment_pending",
+            "event_timestamp": event_timestamp.isoformat(),
+            "source": "test",
+            "payload": {"attempt": 1},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["event_id"] == str(existing_event.event_id)
+    db_session.add.assert_not_called()
+    db_session.commit.assert_not_called()
+
+
+def test_create_payment_event_rejects_reused_key_for_different_event(
+    client,
+    db_session,
+):
+    payment_id = uuid4()
+    event_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    existing_event = PaymentEvent(
+        event_id=uuid4(),
+        payment_id=payment_id,
+        event_type=PaymentEventType.PAYMENT_PENDING,
+        event_timestamp=event_timestamp,
+        received_at=event_timestamp,
+        source="test",
+        idempotency_key="event-001",
+        payload={},
+    )
+    db_session.get.return_value = object()
+    db_session.scalar.return_value = existing_event
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-001"},
+        json={
+            "event_type": "payment_succeeded",
+            "event_timestamp": event_timestamp.isoformat(),
+            "source": "test",
+            "payload": {},
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Idempotency key was already used for a different event"
+    )
+    db_session.add.assert_not_called()
+
+
+def test_create_payment_event_recovers_concurrent_duplicate(client, db_session):
+    payment_id = uuid4()
+    event_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    existing_event = PaymentEvent(
+        event_id=uuid4(),
+        payment_id=payment_id,
+        event_type=PaymentEventType.PAYMENT_PENDING,
+        event_timestamp=event_timestamp,
+        received_at=event_timestamp,
+        source="test",
+        idempotency_key="event-001",
+        payload={"attempt": 1},
+    )
+    db_session.get.return_value = object()
+    db_session.scalar.side_effect = [None, existing_event]
+    db_session.commit.side_effect = IntegrityError(
+        "insert payment event",
+        {},
+        Exception("duplicate idempotency key"),
+    )
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-001"},
+        json={
+            "event_type": "payment_pending",
+            "event_timestamp": event_timestamp.isoformat(),
+            "source": "test",
+            "payload": {"attempt": 1},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["event_id"] == str(existing_event.event_id)
+    db_session.rollback.assert_called_once()
+
+
+def test_create_payment_event_requires_timezone_aware_timestamp(client, db_session):
+    response = client.post(
+        f"/payments/{uuid4()}/events",
+        headers={"Idempotency-Key": "event-001"},
+        json={
+            "event_type": "payment_pending",
+            "event_timestamp": "2026-12-16T10:00:00",
+            "source": "test",
+        },
+    )
+
+    assert response.status_code == 422
+    db_session.get.assert_not_called()
+
+
+def test_create_payment_event_rejects_unknown_payment(client, db_session):
+    db_session.get.return_value = None
+
+    response = client.post(
+        f"/payments/{uuid4()}/events",
+        headers={"Idempotency-Key": "event-001"},
+        json={
+            "event_type": "payment_pending",
+            "event_timestamp": datetime.now(UTC).isoformat(),
+            "source": "test",
+        },
+    )
+
+    assert response.status_code == 404
+    db_session.scalar.assert_not_called()
+
+
+def test_list_payment_events_returns_chronological_page(client, db_session):
+    payment_id = uuid4()
+    first_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    later_timestamp = datetime(2026, 12, 16, 11, 0, tzinfo=UTC)
+    events = [
+        PaymentEvent(
+            event_id=uuid4(),
+            payment_id=payment_id,
+            event_type=PaymentEventType.PAYMENT_PENDING,
+            event_timestamp=first_timestamp,
+            received_at=first_timestamp,
+            source="test",
+            idempotency_key="event-001",
+            payload={},
+        ),
+        PaymentEvent(
+            event_id=uuid4(),
+            payment_id=payment_id,
+            event_type=PaymentEventType.PAYMENT_SUCCEEDED,
+            event_timestamp=later_timestamp,
+            received_at=later_timestamp,
+            source="test",
+            idempotency_key="event-002",
+            payload={},
+        ),
+    ]
+    db_session.get.return_value = object()
+    db_session.scalars.return_value.all.return_value = events
+
+    response = client.get(
+        f"/payments/{payment_id}/events",
+        params={"limit": 2, "offset": 1},
+    )
+
+    assert response.status_code == 200
+    assert [event["event_id"] for event in response.json()] == [
+        str(event.event_id) for event in events
+    ]
+    assert db_session.scalars.called
+
+
+def test_list_payment_events_rejects_unknown_payment(client, db_session):
+    db_session.get.return_value = None
+
+    response = client.get(f"/payments/{uuid4()}/events")
+
+    assert response.status_code == 404
+    db_session.scalars.assert_not_called()
+
+
+@pytest.mark.parametrize("limit", [0, 501])
+def test_list_payment_events_validates_limit(client, db_session, limit):
+    response = client.get(f"/payments/{uuid4()}/events", params={"limit": limit})
 
     assert response.status_code == 422
     db_session.get.assert_not_called()
