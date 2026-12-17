@@ -1,5 +1,5 @@
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -9,7 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from transettle.api.main import app
-from transettle.db.enums import PaymentEventType, PaymentStatus
+from transettle.api.schemas import PaymentEventRead, PaymentRead
+from transettle.db.enums import EventProcessingStatus, PaymentEventType, PaymentStatus
 from transettle.db.models import Payment, PaymentEvent
 from transettle.db.session import get_db_session
 
@@ -37,6 +38,63 @@ def client(db_session):
             app.dependency_overrides[get_db_session] = previous_override
 
 
+def prepare_event_ingestion(
+    db_session,
+    payment_id,
+    current_status,
+    latest_applied_timestamp,
+):
+    payment = Payment(payment_id=payment_id, status=current_status)
+    event_id = uuid4()
+    db_session.scalar.side_effect = [
+        None,
+        payment,
+        None,
+        latest_applied_timestamp,
+    ]
+
+    def refresh_event(event):
+        event.event_id = event_id
+        event.received_at = datetime.now(UTC)
+
+    db_session.refresh.side_effect = refresh_event
+    return payment, event_id
+
+
+def test_read_schemas_normalize_database_timestamps_to_utc():
+    local_timezone = timezone(timedelta(hours=5, minutes=30))
+    local_timestamp = datetime(2026, 12, 16, 15, 30, tzinfo=local_timezone)
+    payment = Payment(
+        payment_id=uuid4(),
+        amount_paise=100,
+        currency="INR",
+        payer_id="payer-1",
+        payee_id="payee-1",
+        status=PaymentStatus.INITIATED,
+        created_at=local_timestamp,
+        updated_at=local_timestamp,
+    )
+    event = PaymentEvent(
+        event_id=uuid4(),
+        payment_id=payment.payment_id,
+        event_type=PaymentEventType.PAYMENT_INITIATED,
+        event_timestamp=local_timestamp,
+        received_at=local_timestamp,
+        source="test",
+        idempotency_key="utc-test",
+        payload={},
+        processing_status=EventProcessingStatus.APPLIED,
+    )
+
+    payment_response = PaymentRead.model_validate(payment)
+    event_response = PaymentEventRead.model_validate(event)
+
+    assert payment_response.created_at.utcoffset() == timedelta(0)
+    assert payment_response.updated_at.utcoffset() == timedelta(0)
+    assert event_response.event_timestamp.utcoffset() == timedelta(0)
+    assert event_response.received_at.utcoffset() == timedelta(0)
+
+
 def test_health_endpoint_returns_healthy_status():
     with TestClient(app) as client:
         response = client.get("/health")
@@ -60,11 +118,15 @@ def test_create_payment_returns_created_payment(client, db_session):
     payment_id = uuid4()
     created_at = datetime.now(UTC)
 
+    def flush_payment():
+        db_session.add.call_args_list[0].args[0].payment_id = payment_id
+
     def refresh_payment(payment):
         payment.payment_id = payment_id
         payment.created_at = created_at
         payment.updated_at = created_at
 
+    db_session.flush.side_effect = flush_payment
     db_session.refresh.side_effect = refresh_payment
 
     response = client.post(
@@ -100,9 +162,19 @@ def test_create_payment_returns_created_payment(client, db_session):
     assert datetime.fromisoformat(
         response_data["updated_at"].replace("Z", "+00:00")
     ) == created_at
-    payment = db_session.add.call_args.args[0]
+    payment, initial_event = [
+        call.args[0] for call in db_session.add.call_args_list
+    ]
     assert isinstance(payment, Payment)
     assert payment.status == PaymentStatus.INITIATED
+    assert isinstance(initial_event, PaymentEvent)
+    assert initial_event.payment_id == payment_id
+    assert initial_event.event_type == PaymentEventType.PAYMENT_INITIATED
+    assert initial_event.event_timestamp.tzinfo is not None
+    assert initial_event.idempotency_key == f"payment-created:{payment_id}"
+    assert initial_event.processing_status == EventProcessingStatus.APPLIED
+    assert initial_event.processing_reason is None
+    db_session.flush.assert_called_once()
     db_session.commit.assert_called_once()
 
 
@@ -169,8 +241,8 @@ def test_create_payment_event_persists_event_and_normalizes_timestamp(
     event_id = uuid4()
     event_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
     received_at = datetime.now(UTC)
-    db_session.get.return_value = object()
-    db_session.scalar.return_value = None
+    payment = Payment(payment_id=payment_id, status=PaymentStatus.INITIATED)
+    db_session.scalar.side_effect = [None, payment, None, None]
 
     def refresh_event(event):
         event.event_id = event_id
@@ -198,9 +270,99 @@ def test_create_payment_event_persists_event_and_normalizes_timestamp(
     assert response_data["source"] == "test"
     assert response_data["idempotency_key"] == "event-001"
     assert response_data["payload"] == {"attempt": 1}
+    assert response_data["processing_status"] == EventProcessingStatus.APPLIED.value
+    assert response_data["processing_reason"] is None
     event = db_session.add.call_args.args[0]
     assert isinstance(event, PaymentEvent)
     assert event.event_timestamp == event_timestamp
+    assert event.processing_status == EventProcessingStatus.APPLIED
+    assert payment.status == PaymentStatus.PENDING
+    db_session.commit.assert_called_once()
+
+
+def test_create_payment_event_returns_no_op_disposition(client, db_session):
+    payment_id = uuid4()
+    event_timestamp = datetime.now(UTC)
+    payment, _ = prepare_event_ingestion(
+        db_session,
+        payment_id,
+        PaymentStatus.INITIATED,
+        None,
+    )
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-no-op"},
+        json={
+            "event_type": "payment_initiated",
+            "event_timestamp": event_timestamp.isoformat(),
+            "source": "test",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["processing_status"] == EventProcessingStatus.NO_OP.value
+    assert response.json()["processing_reason"] is None
+    assert payment.status == PaymentStatus.INITIATED
+    assert db_session.add.call_args.args[0].processing_status == EventProcessingStatus.NO_OP
+    db_session.commit.assert_called_once()
+
+
+def test_create_payment_event_returns_deferred_disposition(client, db_session):
+    payment_id = uuid4()
+    latest_applied_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    event_timestamp = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+    payment, _ = prepare_event_ingestion(
+        db_session,
+        payment_id,
+        PaymentStatus.SUCCESS,
+        latest_applied_timestamp,
+    )
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-deferred"},
+        json={
+            "event_type": "payment_pending",
+            "event_timestamp": event_timestamp.isoformat(),
+            "source": "test",
+        },
+    )
+
+    assert response.status_code == 202
+    assert response.json()["processing_status"] == EventProcessingStatus.DEFERRED.value
+    assert response.json()["processing_reason"] is not None
+    assert payment.status == PaymentStatus.SUCCESS
+    assert db_session.add.call_args.args[0].processing_status == EventProcessingStatus.DEFERRED
+    db_session.commit.assert_called_once()
+
+
+def test_create_payment_event_returns_rejected_disposition(client, db_session):
+    payment_id = uuid4()
+    latest_applied_timestamp = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+    event_timestamp = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    payment, _ = prepare_event_ingestion(
+        db_session,
+        payment_id,
+        PaymentStatus.SUCCESS,
+        latest_applied_timestamp,
+    )
+
+    response = client.post(
+        f"/payments/{payment_id}/events",
+        headers={"Idempotency-Key": "event-rejected"},
+        json={
+            "event_type": "payment_failed",
+            "event_timestamp": event_timestamp.isoformat(),
+            "source": "test",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["processing_status"] == EventProcessingStatus.REJECTED.value
+    assert response.json()["processing_reason"] is not None
+    assert payment.status == PaymentStatus.SUCCESS
+    assert db_session.add.call_args.args[0].processing_status == EventProcessingStatus.REJECTED
     db_session.commit.assert_called_once()
 
 
@@ -216,6 +378,7 @@ def test_create_payment_event_is_idempotent_for_same_request(client, db_session)
         source="test",
         idempotency_key="event-001",
         payload={"attempt": 1},
+        processing_status=EventProcessingStatus.APPLIED,
     )
     db_session.get.return_value = object()
     db_session.scalar.return_value = existing_event
@@ -233,6 +396,7 @@ def test_create_payment_event_is_idempotent_for_same_request(client, db_session)
 
     assert response.status_code == 200
     assert response.json()["event_id"] == str(existing_event.event_id)
+    assert response.json()["processing_status"] == EventProcessingStatus.APPLIED.value
     db_session.add.assert_not_called()
     db_session.commit.assert_not_called()
 
@@ -252,6 +416,7 @@ def test_create_payment_event_rejects_reused_key_for_different_event(
         source="test",
         idempotency_key="event-001",
         payload={},
+        processing_status=EventProcessingStatus.APPLIED,
     )
     db_session.get.return_value = object()
     db_session.scalar.return_value = existing_event
@@ -269,7 +434,7 @@ def test_create_payment_event_rejects_reused_key_for_different_event(
 
     assert response.status_code == 409
     assert response.json()["detail"] == (
-        "Idempotency key was already used for a different event"
+        "Idempotency key was already used for a different event."
     )
     db_session.add.assert_not_called()
 
@@ -286,9 +451,10 @@ def test_create_payment_event_recovers_concurrent_duplicate(client, db_session):
         source="test",
         idempotency_key="event-001",
         payload={"attempt": 1},
+        processing_status=EventProcessingStatus.APPLIED,
     )
-    db_session.get.return_value = object()
-    db_session.scalar.side_effect = [None, existing_event]
+    payment = Payment(payment_id=payment_id, status=PaymentStatus.INITIATED)
+    db_session.scalar.side_effect = [None, payment, None, None, existing_event]
     db_session.commit.side_effect = IntegrityError(
         "insert payment event",
         {},
@@ -327,7 +493,7 @@ def test_create_payment_event_requires_timezone_aware_timestamp(client, db_sessi
 
 
 def test_create_payment_event_rejects_unknown_payment(client, db_session):
-    db_session.get.return_value = None
+    db_session.scalar.side_effect = [None, None]
 
     response = client.post(
         f"/payments/{uuid4()}/events",
@@ -340,7 +506,7 @@ def test_create_payment_event_rejects_unknown_payment(client, db_session):
     )
 
     assert response.status_code == 404
-    db_session.scalar.assert_not_called()
+    assert db_session.scalar.call_count == 2
 
 
 def test_list_payment_events_returns_chronological_page(client, db_session):
@@ -357,6 +523,7 @@ def test_list_payment_events_returns_chronological_page(client, db_session):
             source="test",
             idempotency_key="event-001",
             payload={},
+            processing_status=EventProcessingStatus.APPLIED,
         ),
         PaymentEvent(
             event_id=uuid4(),
@@ -367,6 +534,7 @@ def test_list_payment_events_returns_chronological_page(client, db_session):
             source="test",
             idempotency_key="event-002",
             payload={},
+            processing_status=EventProcessingStatus.APPLIED,
         ),
     ]
     db_session.get.return_value = object()

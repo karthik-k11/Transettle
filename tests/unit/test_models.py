@@ -4,7 +4,7 @@ import uuid
 from sqlalchemy import UniqueConstraint
 
 from transettle.db.base import Base
-from transettle.db.enums import PaymentEventType, PaymentStatus
+from transettle.db.enums import EventProcessingStatus, PaymentEventType, PaymentStatus
 from transettle.db.models import Payment, PaymentEvent
 
 
@@ -84,6 +84,26 @@ def test_payment_event_default_payload():
 
     assert callable(payload_default)
     assert payload_default(None) == {}
+
+
+def test_payment_event_processing_statuses():
+    assert {status.value for status in EventProcessingStatus} == {
+        "applied",
+        "no_op",
+        "deferred",
+        "rejected",
+    }
+
+
+def test_payment_event_processing_fields():
+    columns = PaymentEvent.__table__.columns
+
+    assert columns["processing_status"].nullable is False
+    assert columns["processing_status"].default.arg == EventProcessingStatus.DEFERRED
+    assert columns["processing_reason"].nullable is True
+    assert "ck_payment_events_processing_status" in {
+        constraint.name for constraint in PaymentEvent.__table__.constraints
+    }
 
 
 def test_payment_event_idempotency_constraint():
