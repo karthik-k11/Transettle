@@ -19,6 +19,9 @@ dependencies = [
     "alembic>=1.20.1",
 ]
 
+[project.scripts]
+transettle-synthetic = "transettle.synthetic.cli:main"
+
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",

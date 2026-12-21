@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import shutil
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +10,9 @@ from transettle.synthetic.envelope import (
     SyntheticEventDeliveryEnvelope,
     SyntheticPaymentEnvelope,
 )
+from transettle.synthetic.fixtures import generate_invalid_fixtures
 from transettle.synthetic.generator import (
     SyntheticGenerator,
-    SyntheticPaymentRunItem,
 )
 from transettle.synthetic.ids import derive_run_id
 
@@ -60,35 +59,6 @@ def _remove_directory(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
-    count = 0
-    with path.open("wb") as file:
-        for record in records:
-            file.write(_json_bytes(record))
-            count += 1
-    return count
-
-
-def _counts(items: Iterable[SyntheticPaymentRunItem]) -> tuple[int, int, int, int]:
-    payment_count = 0
-    unique_event_ids: set[str] = set()
-    total_deliveries = 0
-
-    for item in items:
-        payment_count += 1
-        for delivery in item.event_deliveries:
-            unique_event_ids.add(str(delivery.event_id))
-            total_deliveries += 1
-
-    duplicate_deliveries = total_deliveries - len(unique_event_ids)
-    return (
-        payment_count,
-        len(unique_event_ids),
-        duplicate_deliveries,
-        total_deliveries,
-    )
-
-
 def write_synthetic_run(
     output_root: str | Path,
     *,
@@ -96,11 +66,6 @@ def write_synthetic_run(
     force: bool = False,
 ) -> Path:
     """Generate and atomically publish a complete synthetic run directory."""
-
-    if config.invalid_fixtures_enabled:
-        raise PublicationError(
-            "Invalid fixture generation is not implemented in this stage."
-        )
 
     run_id = derive_run_id(config)
     output_parent = Path(output_root)
@@ -138,6 +103,19 @@ def write_synthetic_run(
                         total_deliveries += 1
                         events_file.write(_json_bytes(_event_record(delivery)))
 
+        invalid_records = generate_invalid_fixtures(config, run_id=run_id)
+        invalid_file_entry: dict[str, Any] = {}
+        if invalid_records:
+            staging_invalid = staging / "invalid-events.jsonl"
+            with staging_invalid.open("wb") as invalid_file:
+                for record in invalid_records:
+                    invalid_file.write(_json_bytes(record))
+            invalid_file_entry = {
+                "invalid-events.jsonl": {
+                    "sha256": _sha256(staging_invalid),
+                }
+            }
+
         manifest = {
             "schema_version": config.schema_version,
             "generator_version": config.generator_version,
@@ -150,6 +128,7 @@ def write_synthetic_run(
                     total_deliveries - len(unique_event_ids)
                 ),
                 "total_event_delivery_records": total_deliveries,
+                "invalid_fixtures": len(invalid_records),
             },
             "files": {
                 "payments.jsonl": {
@@ -158,6 +137,7 @@ def write_synthetic_run(
                 "events.jsonl": {
                     "sha256": _sha256(staging_events),
                 },
+                **invalid_file_entry,
             },
         }
         manifest_path = staging / "manifest.json"

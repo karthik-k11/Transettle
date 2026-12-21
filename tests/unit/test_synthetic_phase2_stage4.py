@@ -6,7 +6,7 @@ import pytest
 
 from transettle.synthetic.config import GenerationConfig
 from transettle.synthetic.ids import derive_run_id
-from transettle.synthetic.writer import PublicationError, write_synthetic_run
+from transettle.synthetic.writer import write_synthetic_run
 
 
 def valid_config(**overrides) -> GenerationConfig:
@@ -78,5 +78,5 @@ def test_invalid_fixture_run_is_not_published(tmp_path: Path):
         invalid_count=20,
     )
 
-    with pytest.raises(PublicationError):
-        write_synthetic_run(tmp_path, config=config)
+    destination = write_synthetic_run(tmp_path, config=config)
+    assert (destination / "invalid-events.jsonl").is_file()
