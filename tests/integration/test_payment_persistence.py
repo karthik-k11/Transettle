@@ -9,6 +9,7 @@ from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy import func, select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
+from starlette.responses import Response
 
 from transettle.api.routes.payments import create_payment as create_payment_endpoint
 from transettle.api.schemas import PaymentCreate, PaymentEventRead, PaymentRead
@@ -164,6 +165,7 @@ def test_payment_creation_persists_initial_event_atomically(
             payer_id="payer-initial",
             payee_id="payee-initial",
         ),
+        Response(),
         db_session,
     )
 
@@ -192,6 +194,7 @@ def test_event_insert_failure_rolls_back_payment_state_update(
             payer_id="payer-rollback",
             payee_id="payee-rollback",
         ),
+        Response(),
         db_session,
     )
     idempotency_key = f"rollback-{uuid.uuid4()}"

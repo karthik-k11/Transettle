@@ -178,6 +178,73 @@ def test_create_payment_returns_created_payment(client, db_session):
     db_session.commit.assert_called_once()
 
 
+def test_create_payment_is_idempotent_for_same_request(client, db_session):
+    payment_id = uuid4()
+    created_at = datetime.now(UTC)
+    existing = Payment(
+        payment_id=payment_id,
+        amount_paise=12500,
+        currency="INR",
+        payer_id="payer-1",
+        payee_id="payee-1",
+        status=PaymentStatus.INITIATED,
+        idempotency_key="payment-key-1",
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    db_session.scalar.return_value = existing
+
+    response = client.post(
+        "/payments",
+        headers={"Idempotency-Key": "payment-key-1"},
+        json={
+            "amount_paise": 12500,
+            "payer_id": "payer-1",
+            "payee_id": "payee-1",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["payment_id"] == str(payment_id)
+    db_session.add.assert_not_called()
+    db_session.commit.assert_not_called()
+
+
+def test_create_payment_rejects_reused_key_for_different_request(
+    client,
+    db_session,
+):
+    existing = Payment(
+        payment_id=uuid4(),
+        amount_paise=12500,
+        currency="INR",
+        payer_id="payer-1",
+        payee_id="payee-1",
+        status=PaymentStatus.INITIATED,
+        idempotency_key="payment-key-1",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    db_session.scalar.return_value = existing
+
+    response = client.post(
+        "/payments",
+        headers={"Idempotency-Key": "payment-key-1"},
+        json={
+            "amount_paise": 25000,
+            "payer_id": "payer-1",
+            "payee_id": "payee-1",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Idempotency key was already used for a different payment."
+    )
+    db_session.add.assert_not_called()
+    db_session.commit.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "payment_data",
     [

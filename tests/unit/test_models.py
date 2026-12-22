@@ -57,6 +57,20 @@ def test_payment_model_table_constraints():
     assert "ck_payments_currency_length" in constraint_names
 
 
+def test_payment_idempotency_key_constraint():
+    unique_constraints = [
+        constraint
+        for constraint in Payment.__table__.constraints
+        if isinstance(constraint, UniqueConstraint)
+    ]
+
+    assert any(
+        [column.name for column in constraint.columns] == ["idempotency_key"]
+        for constraint in unique_constraints
+    )
+    assert Payment.__table__.columns["idempotency_key"].nullable is True
+
+
 def test_payment_required_columns_are_non_nullable():
     required_columns = {
         "amount_paise",
