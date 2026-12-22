@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from transettle.api.schemas import (
@@ -35,14 +36,38 @@ router = APIRouter(prefix="/payments", tags=["Payments"])
 )
 def create_payment(
     payment_data: PaymentCreate,
+    response: Response,
     db: Annotated[Session, Depends(get_db_session)],
+    idempotency_key: Annotated[
+        str | None,
+        Header(alias="Idempotency-Key", min_length=1, max_length=128),
+    ] = None,
 ) -> Payment:
+    if idempotency_key is not None:
+        existing = db.scalar(
+            select(Payment).where(Payment.idempotency_key == idempotency_key)
+        )
+        if existing is not None:
+            if (
+                existing.amount_paise != payment_data.amount_paise
+                or existing.currency != payment_data.currency
+                or existing.payer_id != payment_data.payer_id
+                or existing.payee_id != payment_data.payee_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency key was already used for a different payment.",
+                )
+            response.status_code = status.HTTP_200_OK
+            return existing
+
     payment = Payment(
         amount_paise=payment_data.amount_paise,
         currency=payment_data.currency,
         payer_id=payment_data.payer_id,
         payee_id=payment_data.payee_id,
         status=PaymentStatus.INITIATED,
+        idempotency_key=idempotency_key,
     )
     db.add(payment)
     db.flush()
@@ -56,7 +81,29 @@ def create_payment(
         processing_status=EventProcessingStatus.APPLIED,
     )
     db.add(initial_event)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if idempotency_key is None:
+            raise
+        existing = db.scalar(
+            select(Payment).where(Payment.idempotency_key == idempotency_key)
+        )
+        if existing is None:
+            raise
+        if (
+            existing.amount_paise != payment_data.amount_paise
+            or existing.currency != payment_data.currency
+            or existing.payer_id != payment_data.payer_id
+            or existing.payee_id != payment_data.payee_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Idempotency key was already used for a different payment.",
+            ) from None
+        response.status_code = status.HTTP_200_OK
+        return existing
     db.refresh(payment)
     return payment
 
