@@ -27,6 +27,10 @@ class Payment(Base):
     __tablename__ = "payments"
 
     __table_args__ = (
+        UniqueConstraint(
+            "idempotency_key",
+            name="uq_payments_idempotency_key",
+        ),
         CheckConstraint(
             "amount_paise > 0",
             name="ck_payments_amount_positive",
@@ -62,6 +66,12 @@ class Payment(Base):
     payee_id: Mapped[str] = mapped_column(
         String(64),
         nullable=False,
+    )
+
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        unique=True,
     )
 
     status: Mapped[PaymentStatus] = mapped_column(
