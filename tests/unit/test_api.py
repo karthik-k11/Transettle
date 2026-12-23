@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from transettle.api.main import app
@@ -104,6 +104,39 @@ def test_health_endpoint_returns_healthy_status():
         "status": "healthy",
         "application": "Transettle",
         "environment": "development",
+    }
+
+
+def test_readiness_endpoint_returns_ready_when_database_is_available(
+    client,
+    db_session,
+):
+    db_session.execute.return_value.scalar_one.return_value = 1
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "database": "available",
+    }
+
+
+def test_readiness_endpoint_returns_unavailable_when_database_fails(
+    client,
+    db_session,
+):
+    db_session.execute.side_effect = OperationalError(
+        "SELECT 1",
+        {},
+        Exception("database unavailable"),
+    )
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Database is unavailable",
     }
 
 
