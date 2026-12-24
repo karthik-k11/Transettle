@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from transettle.api.main import app
 from transettle.api.schemas import PaymentEventRead, PaymentRead
+from transettle.core.metrics import application_metrics
 from transettle.db.enums import EventProcessingStatus, PaymentEventType, PaymentStatus
 from transettle.db.models import Payment, PaymentEvent
 from transettle.db.session import get_db_session
@@ -138,6 +139,51 @@ def test_readiness_endpoint_returns_unavailable_when_database_fails(
     assert response.json() == {
         "detail": "Database is unavailable",
     }
+
+
+def test_metrics_endpoint_returns_prometheus_payload():
+    application_metrics.reset()
+
+    with TestClient(app) as client:
+        client.get("/health")
+        response = client.get("/metrics")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "transettle_process_uptime_seconds" in response.text
+    assert "transettle_database_ready" in response.text
+    assert "transettle_http_requests_total" in response.text
+
+
+def test_observability_summary_is_structured():
+    application_metrics.reset()
+
+    with TestClient(app) as client:
+        client.get("/health")
+        response = client.get("/observability")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert "uptime_seconds" in payload
+    assert "database_ready" in payload
+    assert "requests" in payload
+    assert "latency" in payload
+
+
+def test_metrics_latency_buckets_do_not_double_count():
+    application_metrics.reset()
+    application_metrics.observe_request(
+        method="GET",
+        route="/test",
+        status_code=200,
+        duration_seconds=0.016,
+    )
+
+    snapshot = application_metrics.snapshot()
+    latency = snapshot["latency"][0]
+
+    assert latency["buckets"]["0.05"] == 1
+    assert latency["buckets"]["0.1"] == 1
 
 
 def test_api_documentation_is_available():

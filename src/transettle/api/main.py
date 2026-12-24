@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from transettle.api.routes.payments import router as payments_router
 from transettle.core.config import get_settings
 from transettle.core.logging import configure_logging, get_logger
+from transettle.core.metrics import application_metrics
 from transettle.db.session import get_db_session
 
 settings = get_settings()
@@ -39,6 +40,23 @@ app = FastAPI(
 app.include_router(payments_router)
 
 
+@app.middleware("http")
+async def collect_http_metrics(request: Request, call_next):
+    from time import monotonic
+
+    started_at = monotonic()
+    response = await call_next(request)
+    duration = monotonic() - started_at
+    route = getattr(request.scope.get("route"), "path", request.url.path)
+    application_metrics.observe_request(
+        method=request.method,
+        route=route,
+        status_code=response.status_code,
+        duration_seconds=duration,
+    )
+    return response
+
+
 @app.get("/health", tags=["Health"])
 async def health_check():
     return {
@@ -55,6 +73,7 @@ async def readiness_check(
     try:
         result = db.execute(text("SELECT 1")).scalar_one()
     except SQLAlchemyError as error:
+        application_metrics.set_database_ready(False)
         logger.error("database_readiness_check_failed", error=str(error))
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -62,12 +81,28 @@ async def readiness_check(
         ) from None
 
     if result != 1:
+        application_metrics.set_database_ready(False)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database readiness check returned an unexpected result",
         )
 
+    application_metrics.set_database_ready(True)
     return {
         "status": "ready",
         "database": "available",
     }
+
+
+@app.get("/metrics", tags=["Health"], include_in_schema=True)
+async def prometheus_metrics():
+    return Response(
+        content=application_metrics.prometheus(),
+        media_type="text/plain",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/observability", tags=["Health"])
+async def observability_summary():
+    return application_metrics.snapshot()
