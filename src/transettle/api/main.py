@@ -1,7 +1,9 @@
 
 from contextlib import asynccontextmanager
 from typing import Annotated
+from uuid import uuid4
 
+import structlog
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -44,16 +46,45 @@ app.include_router(payments_router)
 async def collect_http_metrics(request: Request, call_next):
     from time import monotonic
 
-    started_at = monotonic()
-    response = await call_next(request)
-    duration = monotonic() - started_at
-    route = getattr(request.scope.get("route"), "path", request.url.path)
-    application_metrics.observe_request(
-        method=request.method,
-        route=route,
-        status_code=response.status_code,
-        duration_seconds=duration,
+    request_id = request.headers.get("X-Request-ID", "").strip()
+    if not request_id or len(request_id) > 128:
+        request_id = str(uuid4())
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(
+        request_id=request_id,
+        http_method=request.method,
+        http_path=request.url.path,
     )
+
+    started_at = monotonic()
+    try:
+        response = await call_next(request)
+    except Exception as error:
+        duration = monotonic() - started_at
+        logger.error(
+            "http_request_failed",
+            duration_seconds=round(duration, 6),
+            error=str(error),
+        )
+        raise
+    finally:
+        duration = monotonic() - started_at
+        route = getattr(request.scope.get("route"), "path", request.url.path)
+        if "response" in locals():
+            application_metrics.observe_request(
+                method=request.method,
+                route=route,
+                status_code=response.status_code,
+                duration_seconds=duration,
+            )
+
+    response.headers["X-Request-ID"] = request_id
+    logger.info(
+        "http_request_completed",
+        status_code=response.status_code,
+        duration_seconds=round(duration, 6),
+    )
+    structlog.contextvars.clear_contextvars()
     return response
 
 

@@ -108,6 +108,25 @@ def test_health_endpoint_returns_healthy_status():
     }
 
 
+def test_health_endpoint_echoes_request_id():
+    with TestClient(app) as client:
+        response = client.get(
+            "/health",
+            headers={"X-Request-ID": "synthetic-request-123"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "synthetic-request-123"
+
+
+def test_health_endpoint_generates_request_id():
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    request_id = response.headers["X-Request-ID"]
+    assert len(request_id) == 36
+
+
 def test_readiness_endpoint_returns_ready_when_database_is_available(
     client,
     db_session,
