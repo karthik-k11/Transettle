@@ -12,6 +12,7 @@ from transettle.api.schemas import (
     PaymentEventCreate,
     PaymentEventRead,
     PaymentRead,
+    PaymentReconciliationRead,
 )
 from transettle.db.enums import (
     EventProcessingStatus,
@@ -24,6 +25,12 @@ from transettle.services.payment_lifecycle import (
     IdempotencyConflictError,
     PaymentNotFoundError,
     ingest_payment_event,
+)
+from transettle.services.payment_reconciliation import (
+    PaymentNotFoundError as ReconciliationPaymentNotFoundError,
+)
+from transettle.services.payment_reconciliation import (
+    summarize_payment_reconciliation,
 )
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
@@ -120,6 +127,27 @@ def get_payment(
             detail="Payment not found",
         )
     return payment
+
+
+@router.get(
+    "/{payment_id}/reconciliation",
+    response_model=PaymentReconciliationRead,
+)
+def get_payment_reconciliation(
+    payment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> PaymentReconciliationRead:
+    try:
+        summary = summarize_payment_reconciliation(
+            db,
+            payment_id=payment_id,
+        )
+    except ReconciliationPaymentNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Payment not found",
+        ) from None
+    return PaymentReconciliationRead.model_validate(summary)
 
 
 @router.post(
