@@ -71,3 +71,32 @@ class PaymentEventRead(BaseModel):
     @classmethod
     def normalize_timestamps(cls, value: datetime) -> datetime:
         return _normalize_utc_timestamp(value)
+
+
+class PaymentReconciliationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    payment_id: UUID
+    current_status: PaymentStatus
+    total_events: int
+    applied: int
+    no_op: int
+    deferred: int
+    rejected: int
+    latest_applied_event_timestamp: datetime | None
+    latest_received_at: datetime | None
+    reconciliation_required: bool
+    is_clean: bool
+
+    @field_validator(
+        "latest_applied_event_timestamp",
+        "latest_received_at",
+    )
+    @classmethod
+    def normalize_optional_timestamps(
+        cls,
+        value: datetime | None,
+    ) -> datetime | None:
+        if value is None:
+            return None
+        return _normalize_utc_timestamp(value)
