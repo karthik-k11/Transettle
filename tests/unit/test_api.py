@@ -391,6 +391,66 @@ def test_get_payment_returns_not_found(client, db_session):
     assert response.json()["detail"] == "Payment not found"
 
 
+def test_get_payment_reconciliation_summary(client, db_session):
+    payment_id = uuid4()
+    latest_applied = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    latest_received = datetime(2026, 12, 26, 12, 5, tzinfo=UTC)
+    payment = Payment(
+        payment_id=payment_id,
+        amount_paise=12500,
+        currency="INR",
+        payer_id="payer-1",
+        payee_id="payee-1",
+        status=PaymentStatus.SUCCESS,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    db_session.get.return_value = payment
+
+    counts_result = Mock()
+    counts_result.all.return_value = [
+        (EventProcessingStatus.APPLIED, 3),
+        (EventProcessingStatus.NO_OP, 1),
+        (EventProcessingStatus.DEFERRED, 1),
+        (EventProcessingStatus.REJECTED, 1),
+    ]
+    latest_applied_result = Mock()
+    latest_applied_result.scalar_one_or_none.return_value = latest_applied
+    latest_received_result = Mock()
+    latest_received_result.scalar_one_or_none.return_value = latest_received
+    db_session.execute.side_effect = [
+        counts_result,
+        latest_applied_result,
+        latest_received_result,
+    ]
+
+    response = client.get(f"/payments/{payment_id}/reconciliation")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["payment_id"] == str(payment_id)
+    assert payload["current_status"] == "success"
+    assert payload["total_events"] == 6
+    assert payload["applied"] == 3
+    assert payload["no_op"] == 1
+    assert payload["deferred"] == 1
+    assert payload["rejected"] == 1
+    assert payload["reconciliation_required"] is True
+    assert payload["is_clean"] is False
+    assert payload["latest_applied_event_timestamp"] == "2026-12-26T12:00:00Z"
+    assert payload["latest_received_at"] == "2026-12-26T12:05:00Z"
+
+
+def test_get_payment_reconciliation_returns_not_found(client, db_session):
+    payment_id = uuid4()
+    db_session.get.return_value = None
+
+    response = client.get(f"/payments/{payment_id}/reconciliation")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Payment not found"
+
+
 def test_get_payment_rejects_invalid_id(client, db_session):
     response = client.get("/payments/not-a-uuid")
 
