@@ -13,6 +13,7 @@ from transettle.api.schemas import (
     PaymentEventRead,
     PaymentRead,
     PaymentReconciliationRead,
+    SystemReconciliationRead,
 )
 from transettle.db.enums import (
     EventProcessingStatus,
@@ -32,8 +33,22 @@ from transettle.services.payment_reconciliation import (
 from transettle.services.payment_reconciliation import (
     summarize_payment_reconciliation,
 )
+from transettle.services.system_reconciliation import (
+    summarize_system_reconciliation,
+)
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
+
+
+@router.get(
+    "/reconciliation/summary",
+    response_model=SystemReconciliationRead,
+)
+def get_system_reconciliation(
+    db: Annotated[Session, Depends(get_db_session)],
+) -> SystemReconciliationRead:
+    summary = summarize_system_reconciliation(db)
+    return SystemReconciliationRead.model_validate(summary)
 
 
 @router.post(

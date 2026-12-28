@@ -100,3 +100,24 @@ class PaymentReconciliationRead(BaseModel):
         if value is None:
             return None
         return _normalize_utc_timestamp(value)
+
+
+class SystemReconciliationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    total_payments: int
+    payment_status_counts: dict[str, int]
+    total_events: int
+    event_disposition_counts: dict[str, int]
+    reconciliation_required: bool
+    latest_received_at: datetime | None
+
+    @field_validator("latest_received_at")
+    @classmethod
+    def normalize_latest_received(
+        cls,
+        value: datetime | None,
+    ) -> datetime | None:
+        if value is None:
+            return None
+        return _normalize_utc_timestamp(value)
