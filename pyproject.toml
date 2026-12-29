@@ -17,10 +17,15 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "structlog>=25.1.0",
     "alembic>=1.20.1",
+    "pwdlib[argon2]>=0.4.2",
+    "pyjwt>=2.15.1",
 ]
 
 [project.scripts]
 transettle-synthetic = "transettle.synthetic.cli:main"
+transettle-create-user = "transettle.db.account_cli:main"
+transettle-db-backup = "transettle.db.maintenance:backup_main"
+transettle-db-restore = "transettle.db.maintenance:restore_main"
 
 [dependency-groups]
 dev = [
