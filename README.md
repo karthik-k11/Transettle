@@ -81,8 +81,51 @@ ingestion and listing. Event ingestion requires an `Idempotency-Key` header;
 repeating the same event with that key returns the existing event. Interactive API
 documentation is available at `/docs`.
 
+## Local simulator access and database recovery
+
+Transettle simulates payment lifecycles; it does not move real money. Set a private
+`AUTH_SECRET_KEY` in the ignored `.env` file before using authenticated endpoints.
+Copy `.env.example` to `.env` and set the local PostgreSQL connection string too.
+Generate one with:
+
+```powershell
+uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Apply database migrations and create an account interactively (the password is not
+passed as a command-line argument):
+
+```powershell
+uv run alembic upgrade head
+uv run transettle-create-user simulator-admin
+```
+
+Payment, reconciliation, metrics, and observability endpoints require a bearer
+token. Obtain one from `POST /auth/login` with the account username and password.
+`/health` and `/ready` remain public for local health checks.
+
+Install the PostgreSQL client tools (`pg_dump` and `pg_restore`) and ensure they
+are on `PATH`. Create a custom-format backup, verified with `pg_restore --list`:
+
+```powershell
+uv run transettle-db-backup
+```
+
+Backups are written under the ignored `backups/` directory. To restore, create a
+new, empty local database, set `RESTORE_DATABASE_URL` to that database, then run:
+
+```powershell
+$env:RESTORE_DATABASE_URL = "postgresql+psycopg://user:password@localhost:5432/transettle_restore"
+uv run transettle-db-restore backups\transettle-YYYYMMDDTHHMMSSffffffZ.dump
+```
+
+The restore command refuses a target that already contains public tables and does
+not drop existing objects. Keep backups private and periodically test restores.
+Payment-event records and their dispositions are restored as stored; this does not
+automatically replay deferred events.
+
 ## Project status
 
-The initial Python foundation, payment data model, database migration, payment API,
-and idempotent payment-event ingestion and retrieval are in place. Event processing
-and analytical pipelines remain under development.
+The simulator includes payment lifecycle processing, idempotent event ingestion,
+synthetic event generation, reconciliation, observability, account authentication,
+and local database backup and restore commands.
