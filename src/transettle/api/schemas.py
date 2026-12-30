@@ -9,11 +9,29 @@ from transettle.db.enums import (
     PaymentStatus,
 )
 
+_USERNAME_PATTERN = r"^[a-z0-9][a-z0-9_.-]{2,63}$"
+
 
 def _normalize_utc_timestamp(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("timestamp must include a timezone")
     return value.astimezone(UTC)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(pattern=_USERNAME_PATTERN)
+    password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class AccessTokenRead(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
 
 
 class PaymentCreate(BaseModel):

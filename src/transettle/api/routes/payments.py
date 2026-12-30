@@ -2,11 +2,20 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from transettle.api.dependencies import require_authenticated_user
 from transettle.api.schemas import (
     PaymentCreate,
     PaymentEventCreate,
@@ -37,7 +46,11 @@ from transettle.services.system_reconciliation import (
     summarize_system_reconciliation,
 )
 
-router = APIRouter(prefix="/payments", tags=["Payments"])
+router = APIRouter(
+    prefix="/payments",
+    tags=["Payments"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 
 
 @router.get(
