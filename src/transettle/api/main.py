@@ -9,10 +9,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from transettle.api.auth import router as auth_router
+from transettle.api.dependencies import require_authenticated_user
 from transettle.api.routes.payments import router as payments_router
 from transettle.core.config import get_settings
 from transettle.core.logging import configure_logging, get_logger
 from transettle.core.metrics import application_metrics
+from transettle.db.engine import engine
 from transettle.db.session import get_db_session
 
 settings = get_settings()
@@ -28,8 +31,11 @@ async def lifespan(app: FastAPI):
         app=settings.app_name,
         environment=settings.app_env,
     )
-    yield
-    logger.info("application_stopped")
+    try:
+        yield
+    finally:
+        logger.info("application_stopped")
+        engine.dispose()
 
 
 app = FastAPI(
@@ -40,6 +46,7 @@ app = FastAPI(
 )
 
 app.include_router(payments_router)
+app.include_router(auth_router)
 
 
 @app.middleware("http")
@@ -125,7 +132,12 @@ async def readiness_check(
     }
 
 
-@app.get("/metrics", tags=["Health"], include_in_schema=True)
+@app.get(
+    "/metrics",
+    tags=["Health"],
+    include_in_schema=True,
+    dependencies=[Depends(require_authenticated_user)],
+)
 async def prometheus_metrics():
     return Response(
         content=application_metrics.prometheus(),
@@ -134,6 +146,10 @@ async def prometheus_metrics():
     )
 
 
-@app.get("/observability", tags=["Health"])
+@app.get(
+    "/observability",
+    tags=["Health"],
+    dependencies=[Depends(require_authenticated_user)],
+)
 async def observability_summary():
     return application_metrics.snapshot()
