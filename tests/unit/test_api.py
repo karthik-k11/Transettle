@@ -8,9 +8,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from transettle.api.dependencies import require_authenticated_user
 from transettle.api.main import app
 from transettle.api.schemas import PaymentEventRead, PaymentRead
 from transettle.core.metrics import application_metrics
+from transettle.db.engine import engine
 from transettle.db.enums import EventProcessingStatus, PaymentEventType, PaymentStatus
 from transettle.db.models import Payment, PaymentEvent
 from transettle.db.session import get_db_session
@@ -27,7 +29,9 @@ def client(db_session):
         yield db_session
 
     previous_override = app.dependency_overrides.get(get_db_session)
+    previous_auth_override = app.dependency_overrides.get(require_authenticated_user)
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[require_authenticated_user] = lambda: None
 
     try:
         with TestClient(app) as test_client:
@@ -37,6 +41,10 @@ def client(db_session):
             app.dependency_overrides.pop(get_db_session, None)
         else:
             app.dependency_overrides[get_db_session] = previous_override
+        if previous_auth_override is None:
+            app.dependency_overrides.pop(require_authenticated_user, None)
+        else:
+            app.dependency_overrides[require_authenticated_user] = previous_auth_override
 
 
 def prepare_event_ingestion(
@@ -108,6 +116,16 @@ def test_health_endpoint_returns_healthy_status():
     }
 
 
+def test_application_shutdown_disposes_database_engine(monkeypatch):
+    dispose = Mock()
+    monkeypatch.setattr(engine, "dispose", dispose)
+
+    with TestClient(app):
+        pass
+
+    dispose.assert_called_once_with()
+
+
 def test_health_endpoint_echoes_request_id():
     with TestClient(app) as client:
         response = client.get(
@@ -160,12 +178,11 @@ def test_readiness_endpoint_returns_unavailable_when_database_fails(
     }
 
 
-def test_metrics_endpoint_returns_prometheus_payload():
+def test_metrics_endpoint_returns_prometheus_payload(client):
     application_metrics.reset()
 
-    with TestClient(app) as client:
-        client.get("/health")
-        response = client.get("/metrics")
+    client.get("/health")
+    response = client.get("/metrics")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
@@ -174,12 +191,11 @@ def test_metrics_endpoint_returns_prometheus_payload():
     assert "transettle_http_requests_total" in response.text
 
 
-def test_observability_summary_is_structured():
+def test_observability_summary_is_structured(client):
     application_metrics.reset()
 
-    with TestClient(app) as client:
-        client.get("/health")
-        response = client.get("/observability")
+    client.get("/health")
+    response = client.get("/observability")
 
     assert response.status_code == 200
     payload = response.json()

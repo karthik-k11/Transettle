@@ -4,6 +4,7 @@ from unittest.mock import Mock
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from transettle.api.dependencies import require_authenticated_user
 from transettle.api.main import app
 from transettle.db.enums import EventProcessingStatus, PaymentStatus
 from transettle.db.session import get_db_session
@@ -57,11 +58,13 @@ def test_summarize_system_reconciliation():
 def test_system_reconciliation_endpoint():
     db = Mock(spec=Session)
     db_session_override = app.dependency_overrides.get(get_db_session)
+    auth_override = app.dependency_overrides.get(require_authenticated_user)
 
     def override_get_db_session():
         yield db
 
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[require_authenticated_user] = lambda: None
     try:
         payment_result = Mock()
         payment_result.all.return_value = [
@@ -98,3 +101,7 @@ def test_system_reconciliation_endpoint():
             app.dependency_overrides.pop(get_db_session, None)
         else:
             app.dependency_overrides[get_db_session] = db_session_override
+        if auth_override is None:
+            app.dependency_overrides.pop(require_authenticated_user, None)
+        else:
+            app.dependency_overrides[require_authenticated_user] = auth_override
