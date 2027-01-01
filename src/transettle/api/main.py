@@ -10,7 +10,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from transettle.api.auth import router as auth_router
-from transettle.api.dependencies import require_authenticated_user
+from transettle.api.dependencies import (
+    require_authenticated_user,
+    require_monitoring_access,
+)
 from transettle.api.routes.payments import router as payments_router
 from transettle.core.config import get_settings
 from transettle.core.logging import configure_logging, get_logger
@@ -136,7 +139,7 @@ async def readiness_check(
     "/metrics",
     tags=["Health"],
     include_in_schema=True,
-    dependencies=[Depends(require_authenticated_user)],
+    dependencies=[Depends(require_monitoring_access)],
 )
 async def prometheus_metrics():
     return Response(
@@ -149,7 +152,7 @@ async def prometheus_metrics():
 @app.get(
     "/observability",
     tags=["Health"],
-    dependencies=[Depends(require_authenticated_user)],
+    dependencies=[Depends(require_monitoring_access)],
 )
 async def observability_summary():
     return application_metrics.snapshot()

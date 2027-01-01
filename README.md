@@ -124,6 +124,35 @@ not drop existing objects. Keep backups private and periodically test restores.
 Payment-event records and their dispositions are restored as stored; this does not
 automatically replay deferred events.
 
+## Load testing and monitoring
+
+Run a modest authenticated load test against a running local API:
+
+```powershell
+uv run python scripts/load_test.py --base-url http://127.0.0.1:8000 --username simulator-admin --requests 100 --concurrency 10
+```
+
+The password is entered through an interactive hidden prompt. Inspect status counts,
+throughput, mean latency, p95 latency, and p99 latency before load testing again
+with larger request counts.
+
+Set a separate private `MONITORING_SECRET_KEY` of at least 32 bytes in `.env`, then
+generate the Prometheus bearer-token file from the same value:
+
+```powershell
+uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
+# Paste the exact output into .env as MONITORING_SECRET_KEY=<value>, then:
+$key = (Get-Content .env | Where-Object { $_ -match '^MONITORING_SECRET_KEY=' } | Select-Object -Last 1).Split('=', 2)[1].Trim()
+Set-Content -NoNewline infra\prometheus\bearer.token $key
+docker compose -f infra\compose\compose.yaml up -d
+```
+
+Prometheus listens only on `127.0.0.1:9090`; Grafana listens only on
+`127.0.0.1:3000`. Grafana credentials must be replaced through
+`GRAFANA_ADMIN_PASSWORD` rather than the compose default. Alert rules cover target
+loss, database readiness, HTTP 5xx rate, and average latency. Alerts are evaluated
+by Prometheus; configure an Alertmanager or notification receiver for delivery.
+
 ## Project status
 
 The simulator includes payment lifecycle processing, idempotent event ingestion,

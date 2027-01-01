@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     )
     auth_secret_key: SecretStr | None = None
     auth_access_token_minutes: int = Field(default=15, ge=1, le=60)
+    monitoring_secret_key: SecretStr | None = None
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000

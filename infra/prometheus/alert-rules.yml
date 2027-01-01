@@ -1,0 +1,50 @@
+groups:
+  - name: transettle.availability
+    rules:
+      - alert: TransettleDatabaseNotReady
+        expr: transettle_database_ready == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Transettle PostgreSQL readiness is failing"
+          description: "The /ready endpoint has reported a database failure or has not been scraped successfully."
+
+      - alert: TransettleTargetDown
+        expr: up{job="transettle"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Transettle metrics target is unreachable"
+          description: "Prometheus cannot scrape the Transettle metrics endpoint."
+
+  - name: transettle.requests
+    rules:
+      - alert: TransettleHighHTTPErrorRate
+        expr: |
+          (
+            sum(rate(transettle_http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(transettle_http_requests_total[5m])), 1)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Transettle HTTP 5xx rate exceeds 5%"
+          description: "More than 5% of completed HTTP requests returned 5xx responses over the last 5 minutes."
+
+      - alert: TransettleHighLatency
+        expr: |
+          (
+            sum(rate(transettle_http_request_duration_seconds_sum[5m]))
+            /
+            clamp_min(sum(rate(transettle_http_request_duration_seconds_count[5m])), 1)
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Transettle average latency exceeds 1 second"
+          description: "The average completed HTTP request duration was above 1 second for 5 minutes."

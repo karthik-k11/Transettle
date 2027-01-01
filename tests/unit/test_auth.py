@@ -107,43 +107,39 @@ def test_login_reports_invalid_secret_configuration(monkeypatch):
     assert "AUTH_SECRET_KEY" in response.json()["detail"]
 
 
-def test_valid_access_token_authorizes_protected_endpoint(monkeypatch):
-    user_id = uuid4()
-    account = UserAccount(
-        user_id=user_id,
-        username="simulator-admin",
-        password_hash="unused-for-token-validation",
-        is_active=True,
+def test_monitoring_key_authorizes_metrics_endpoint(monkeypatch):
+    from transettle.api import dependencies as auth_dependencies
+
+    monkeypatch.setattr(
+        auth_dependencies._settings,
+        "monitoring_secret_key",
+        SecretStr("m" * 48),
     )
-    db = Mock(spec=Session)
-    db.get.return_value = account
-    secret = SecretStr("v" * 48)
-    monkeypatch.setattr(auth_routes.settings, "auth_secret_key", secret)
-
-    def override_get_db_session():
-        yield db
-
-    previous_db_override = app.dependency_overrides.get(get_db_session)
-    app.dependency_overrides[get_db_session] = override_get_db_session
-    try:
-        token = create_access_token(
-            user_id,
-            secret=secret.get_secret_value(),
-            lifetime=timedelta(minutes=1),
+    with TestClient(app) as client:
+        response = client.get(
+            "/metrics",
+            headers={"Authorization": "Bearer " + ("m" * 48)},
         )
-        with TestClient(app) as client:
-            response = client.get(
-                "/observability",
-                headers={"Authorization": f"Bearer {token}"},
-            )
-    finally:
-        if previous_db_override is None:
-            app.dependency_overrides.pop(get_db_session, None)
-        else:
-            app.dependency_overrides[get_db_session] = previous_db_override
 
     assert response.status_code == 200
-    db.get.assert_called_once_with(UserAccount, user_id)
+    assert "transettle_process_uptime_seconds" in response.text
+
+
+def test_monitoring_endpoint_rejects_wrong_key(monkeypatch):
+    from transettle.api import dependencies as auth_dependencies
+
+    monkeypatch.setattr(
+        auth_dependencies._settings,
+        "monitoring_secret_key",
+        SecretStr("m" * 48),
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/observability",
+            headers={"Authorization": "Bearer wrong-key"},
+        )
+
+    assert response.status_code == 401
 
 
 def test_protected_payment_endpoint_rejects_missing_token(monkeypatch):

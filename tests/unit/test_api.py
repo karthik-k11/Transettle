@@ -8,7 +8,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from transettle.api.dependencies import require_authenticated_user
+from transettle.api.dependencies import (
+    require_authenticated_user,
+    require_monitoring_access,
+)
 from transettle.api.main import app
 from transettle.api.schemas import PaymentEventRead, PaymentRead
 from transettle.core.metrics import application_metrics
@@ -30,8 +33,12 @@ def client(db_session):
 
     previous_override = app.dependency_overrides.get(get_db_session)
     previous_auth_override = app.dependency_overrides.get(require_authenticated_user)
+    previous_monitoring_override = app.dependency_overrides.get(
+        require_monitoring_access
+    )
     app.dependency_overrides[get_db_session] = override_get_db_session
     app.dependency_overrides[require_authenticated_user] = lambda: None
+    app.dependency_overrides[require_monitoring_access] = lambda: None
 
     try:
         with TestClient(app) as test_client:
@@ -45,6 +52,10 @@ def client(db_session):
             app.dependency_overrides.pop(require_authenticated_user, None)
         else:
             app.dependency_overrides[require_authenticated_user] = previous_auth_override
+        if previous_monitoring_override is None:
+            app.dependency_overrides.pop(require_monitoring_access, None)
+        else:
+            app.dependency_overrides[require_monitoring_access] = previous_monitoring_override
 
 
 def prepare_event_ingestion(
