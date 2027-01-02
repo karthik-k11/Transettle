@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from transettle.api.auth import router as auth_router
 from transettle.api.dependencies import (
-    require_authenticated_user,
     require_monitoring_access,
 )
 from transettle.api.routes.payments import router as payments_router

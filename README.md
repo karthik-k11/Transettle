@@ -1,6 +1,8 @@
 
 # Transettle
 
+[![CI](https://github.com/karthik-k11/Transettle/actions/workflows/ci.yml/badge.svg)](https://github.com/karthik-k11/Transettle/actions/workflows/ci.yml)
+
 **Every Payment. Every Event. Every Insight.**
 
 Transettle is an UPI Payment Event Intelligence and Reliability Platform designed to simulate, process, analyze, and monitor digital payment events.
